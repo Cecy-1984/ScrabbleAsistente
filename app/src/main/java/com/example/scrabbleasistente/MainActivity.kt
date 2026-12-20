@@ -1,5 +1,6 @@
 package com.example.scrabbleasistente
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -26,6 +28,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.UUID
@@ -68,16 +72,78 @@ data class ResultadoPalabra(
     val horizontal: Boolean
 )
 
+private const val PREFS_NAME = "scrabble_asistente_prefs"
+private const val KEY_PARTIDAS = "partidas_json"
+
+fun guardarPartidas(context: Context, partidas: List<Partida>) {
+    val array = JSONArray()
+    for (p in partidas) {
+        val obj = JSONObject()
+        obj.put("id", p.id)
+        obj.put("nombreOponente", p.nombreOponente)
+        obj.put("misFichas", p.misFichas)
+        val tableroArr = JSONArray()
+        for (celda in p.tablero) {
+            tableroArr.put(celda)
+        }
+        obj.put("tablero", tableroArr)
+        array.put(obj)
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_PARTIDAS, array.toString())
+        .apply()
+}
+
+fun cargarPartidas(context: Context): List<Partida> {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(KEY_PARTIDAS, null) ?: return emptyList()
+
+    return try {
+        val array = JSONArray(raw)
+        val lista = mutableListOf<Partida>()
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            val tableroArr = obj.optJSONArray("tablero")
+            val tablero = List(225) { idx ->
+                if (tableroArr != null && idx < tableroArr.length()) {
+                    tableroArr.optString(idx, "")
+                } else {
+                    ""
+                }
+            }
+            lista.add(
+                Partida(
+                    id = obj.optString("id", UUID.randomUUID().toString()),
+                    nombreOponente = obj.optString("nombreOponente", "Oponente"),
+                    tablero = tablero,
+                    misFichas = obj.optString("misFichas", "")
+                )
+            )
+        }
+        lista
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
+    val context = LocalContext.current
     var indicePorLargo by remember { mutableStateOf(emptyMap<Int, List<PalabraIndexada>>()) }
     var totalPalabras by remember { mutableStateOf(0) }
     var cargandoDiccionario by remember { mutableStateOf(true) }
     var errorCarga by remember { mutableStateOf<String?>(null) }
 
-    var partidas by remember { mutableStateOf<List<Partida>>(emptyList()) }
+    // Carga inicial desde SharedPreferences
+    var partidas by remember { mutableStateOf(cargarPartidas(context)) }
     var partidaActivaId by remember { mutableStateOf<String?>(null) }
+
+    fun actualizarYGuardarPartidas(nuevas: List<Partida>) {
+        partidas = nuevas
+        guardarPartidas(context, nuevas)
+    }
 
     // Carga rápida e indexación por largo en una sola pasada
     LaunchedEffect(Unit) {
@@ -123,11 +189,13 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
             errorCarga = errorCarga,
             onCrearPartida = { nombre ->
                 val nueva = Partida(nombreOponente = nombre.trim())
-                partidas = partidas + nueva
+                actualizarYGuardarPartidas(partidas + nueva)
                 partidaActivaId = nueva.id
             },
             onAbrirPartida = { id -> partidaActivaId = id },
-            onEliminarPartida = { id -> partidas = partidas.filterNot { it.id == id } }
+            onEliminarPartida = { id ->
+                actualizarYGuardarPartidas(partidas.filterNot { it.id == id })
+            }
         )
     } else {
         PantallaTablero(
@@ -136,7 +204,9 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
             cargandoDiccionario = cargandoDiccionario,
             onVolver = { partidaActivaId = null },
             onActualizarPartida = { actualizada ->
-                partidas = partidas.map { if (it.id == actualizada.id) actualizada else it }
+                actualizarYGuardarPartidas(
+                    partidas.map { if (it.id == actualizada.id) actualizada else it }
+                )
             }
         )
     }
