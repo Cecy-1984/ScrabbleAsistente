@@ -71,7 +71,7 @@ data class ResultadoPalabra(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
-    var indicePorLargo by remember { mutableStateOf>>(emptyMap()) }
+    var indicePorLargo by remember { mutableStateOf(emptyMap<Int, List<PalabraIndexada>>()) }
     var totalPalabras by remember { mutableStateOf(0) }
     var cargandoDiccionario by remember { mutableStateOf(true) }
     var errorCarga by remember { mutableStateOf<String?>(null) }
@@ -708,7 +708,6 @@ fun buscarJugadasEnTablero(
             }
         }
     } else {
-        // Recolectamos las letras que ya están puestas en el tablero como anclas
         val anclasPorLetra = mutableMapOf<String, MutableList<Pair<Int, Int>>>()
         for (r in 0..14) {
             for (c in 0..14) {
@@ -729,13 +728,11 @@ fun buscarJugadasEnTablero(
                     val letraAncla = tokens[pos]
                     val posicionesAncla = anclasPorLetra[letraAncla] ?: continue
 
-                    // Verificar si tenemos las demás fichas en el atril
                     val sinAncla = tokens.toMutableList()
                     sinAncla.removeAt(pos)
                     if (!puedeFormarse(sinAncla, conteoAtril, comodines)) continue
 
                     for ((ar, ac) in posicionesAncla) {
-                        // 1) Probar HORIZONTAL (→)
                         val colH = ac - pos
                         if (cabeEnTablero(tablero, tokens, ar, colH, horizontal = true)) {
                             val clave = "${p.texto}-$ar-$colH-H"
@@ -753,7 +750,6 @@ fun buscarJugadasEnTablero(
                             }
                         }
 
-                        // 2) Probar VERTICAL (↓)
                         val filaV = ar - pos
                         if (cabeEnTablero(tablero, tokens, filaV, ac, horizontal = false)) {
                             val clave = "${p.texto}-$filaV-$ac-V"
