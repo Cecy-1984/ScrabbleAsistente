@@ -3,21 +3,32 @@ package com.example.scrabbleasistente
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.text.Normalizer
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,6 +46,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+data class Partida(
+    val id: String = UUID.randomUUID().toString(),
+    val nombreOponente: String,
+    val tablero: List<String> = List(225) { "" }, // 15 x 15
+    val misFichas: String = ""
+)
+
 data class ResultadoPalabra(
     val palabra: String,
     val puntos: Int
@@ -43,28 +61,24 @@ data class ResultadoPalabra(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
-    val scope = rememberCoroutineScope()
-
     var diccionario by remember { mutableStateOf<List<String>>(emptyList()) }
     var cargandoDiccionario by remember { mutableStateOf(true) }
     var errorCarga by remember { mutableStateOf<String?>(null) }
 
-    var inputFichas by remember { mutableStateOf("") }
-    var inputTablero by remember { mutableStateOf("") }
-    var resultados by remember { mutableStateOf<List<ResultadoPalabra>>(emptyList()) }
-    var buscando by remember { mutableStateOf(false) }
+    // Lista de partidas en memoria y partida abierta actualmente
+    var partidas by remember { mutableStateOf<List<Partida>>(emptyList()) }
+    var partidaActivaId by remember { mutableStateOf<String?>(null) }
 
-    // Cargar el diccionario apenas abre la app
+    // Carga ultra rápida del diccionario sin Regex ni Normalizer en bucle
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             try {
-                val palabras = mutableListOf<String>()
+                val palabras = ArrayList<String>(640000)
                 assets.open("diccionario.txt").use { inputStream ->
-                    BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
+                    BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 65536).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
-                            val conEnie = line!!.trim().replace("-", "ñ")
-                            val limpia = limpiarPalabra(conEnie)
+                            val limpia = line!!.trim().lowercase().replace("-", "ñ")
                             if (limpia.length >= 2) {
                                 palabras.add(limpia)
                             }
@@ -80,134 +94,427 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp)
-    ) {
-        Text(
-            text = "Asistente Scrabble",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(4.dp))
+    val partidaActiva = partidas.find { it.id == partidaActivaId }
 
-        when {
-            cargandoDiccionario -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cargando diccionario...", style = MaterialTheme.typography.bodySmall)
-                }
+    if (partidaActiva == null) {
+        PantallaListaPartidas(
+            partidas = partidas,
+            cargandoDiccionario = cargandoDiccionario,
+            totalPalabras = diccionario.size,
+            errorCarga = errorCarga,
+            onCrearPartida = { nombre ->
+                val nueva = Partida(nombreOponente = nombre.trim())
+                partidas = partidas + nueva
+                partidaActivaId = nueva.id
+            },
+            onAbrirPartida = { id ->
+                partidaActivaId = id
+            },
+            onEliminarPartida = { id ->
+                partidas = partidas.filterNot { it.id == id }
             }
-            errorCarga != null -> {
-                Text(
-                    text = errorCarga!!,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
+        )
+    } else {
+        PantallaTablero(
+            partida = partidaActiva,
+            diccionario = diccionario,
+            cargandoDiccionario = cargandoDiccionario,
+            onVolver = { partidaActivaId = null },
+            onActualizarPartida = { actualizada ->
+                partidas = partidas.map { if (it.id == actualizada.id) actualizada else it }
             }
-            else -> {
-                Text(
-                    text = "Diccionario listo: ${diccionario.size} palabras",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PantallaListaPartidas(
+    partidas: List<Partida>,
+    cargandoDiccionario: Boolean,
+    totalPalabras: Int,
+    errorCarga: String?,
+    onCrearPartida: (String) -> Unit,
+    onAbrirPartida: (String) -> Unit,
+    onEliminarPartida: (String) -> Unit
+) {
+    var mostrarDialogo by remember { mutableStateOf(false) }
+    var nombreNuevoOponente by remember { mutableStateOf("") }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Asistente Scrabble", fontWeight = FontWeight.Bold) }
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { mostrarDialogo = true },
+                icon = { Icon(Icons.Default.Add, contentDescription = "Nueva partida") },
+                text = { Text("Nueva partida") }
+            )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        OutlinedTextField(
-            value = inputFichas,
-            onValueChange = { inputFichas = it },
-            label = { Text("Tus fichas (ej: a(ch)e(ll)o o ? para comodín)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        OutlinedTextField(
-            value = inputTablero,
-            onValueChange = { inputTablero = it },
-            label = { Text("Letras en tablero (opcional, ej: r o (rr))") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Button(
-            onClick = {
-                if (inputFichas.isBlank() || diccionario.isEmpty()) return@Button
-                buscando = true
-                scope.launch(Dispatchers.Default) {
-                    val encontradas = buscarPalabras(
-                        diccionario = diccionario,
-                        fichasRaw = inputFichas + inputTablero
-                    )
-                    withContext(Dispatchers.Main) {
-                        resultados = encontradas
-                        buscando = false
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+        ) {
+            when {
+                cargandoDiccionario -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Cargando diccionario...", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-            },
-            enabled = !cargandoDiccionario && !buscando,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (buscando) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    strokeWidth = 2.dp
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Buscando...")
+                errorCarga != null -> {
+                    Text(
+                        text = errorCarga,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                else -> {
+                    Text(
+                        text = "Diccionario listo: $totalPalabras palabras",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (partidas.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No tenés partidas todavía.\nTocá \"Nueva partida\" para crear una.",
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             } else {
-                Text("Buscar palabras")
+                Text(
+                    text = "Tus partidas",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(partidas, key = { it.id }) { partida ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onAbrirPartida(partida.id) },
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "vs. ${partida.nombreOponente}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    val fichasEnTablero = partida.tablero.count { it.isNotEmpty() }
+                                    Text(
+                                        text = "$fichasEnTablero fichas en tablero",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { onEliminarPartida(partida.id) }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Eliminar",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Text(
-            text = "Resultados: ${resultados.size} (ordenados por puntaje)",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            items(resultados) { item ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
+    if (mostrarDialogo) {
+        AlertDialog(
+            onDismissRequest = { mostrarDialogo = false },
+            title = { Text("Nueva partida") },
+            text = {
+                OutlinedTextField(
+                    value = nombreNuevoOponente,
+                    onValueChange = { nombreNuevoOponente = it },
+                    label = { Text("Nombre del oponente (ej: Danny A.)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (nombreNuevoOponente.isNotBlank()) {
+                            onCrearPartida(nombreNuevoOponente)
+                            nombreNuevoOponente = ""
+                            mostrarDialogo = false
+                        }
+                    }
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Text("Crear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mostrarDialogo = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PantallaTablero(
+    partida: Partida,
+    diccionario: List<String>,
+    cargandoDiccionario: Boolean,
+    onVolver: () -> Unit,
+    onActualizarPartida: (Partida) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var celdaSeleccionada by remember { mutableStateOf<Int?>(null) }
+    var textoCelda by remember { mutableStateOf("") }
+    var resultados by remember { mutableStateOf<List<ResultadoPalabra>>(emptyList()) }
+    var buscando by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("vs. ${partida.nombreOponente}", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onVolver) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 8.dp)
+        ) {
+            // TABLERO 15x15
+            TableroScrabble15x15(
+                tablero = partida.tablero,
+                celdaSeleccionada = celdaSeleccionada,
+                onCeldaClick = { index ->
+                    celdaSeleccionada = index
+                    textoCelda = partida.tablero[index]
+                }
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // FICHAS DEL ATRIL + BOTÓN BUSCAR
+            OutlinedTextField(
+                value = partida.misFichas,
+                onValueChange = { nuevas ->
+                    onActualizarPartida(partida.copy(misFichas = nuevas))
+                },
+                label = { Text("Tus fichas (ej: a(ch)e(ll)o o ? comodín)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Button(
+                onClick = {
+                    if (partida.misFichas.isBlank() || diccionario.isEmpty()) return@Button
+                    buscando = true
+                    scope.launch(Dispatchers.Default) {
+                        val encontradas = buscarPalabras(
+                            diccionario = diccionario,
+                            fichasRaw = partida.misFichas
+                        )
+                        withContext(Dispatchers.Main) {
+                            resultados = encontradas
+                            buscando = false
+                        }
+                    }
+                },
+                enabled = !cargandoDiccionario && !buscando,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (buscando) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Buscando...")
+                } else {
+                    Text("Buscar palabras")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Resultados: ${resultados.size} (ordenados por puntaje)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(resultados) { item ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
                     ) {
-                        Text(
-                            text = item.palabra.uppercase(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${item.puntos} pts",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item.palabra.uppercase(),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${item.puntos} pts",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Diálogo para poner o borrar una letra en la celda tocada
+    if (celdaSeleccionada != null) {
+        val idx = celdaSeleccionada!!
+        val fila = (idx / 15) + 1
+        val col = (idx % 15) + 1
+        AlertDialog(
+            onDismissRequest = { celdaSeleccionada = null },
+            title = { Text("Celda F$fila - C$col") },
+            text = {
+                OutlinedTextField(
+                    value = textoCelda,
+                    onValueChange = { if (it.length <= 2) textoCelda = it.uppercase() },
+                    label = { Text("Letra (ej: A, Ñ, CH, LL, RR)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val nuevoTablero = partida.tablero.toMutableList()
+                        nuevoTablero[idx] = textoCelda.trim().uppercase()
+                        onActualizarPartida(partida.copy(tablero = nuevoTablero))
+                        celdaSeleccionada = null
+                    }
+                ) {
+                    Text("Guardar")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        val nuevoTablero = partida.tablero.toMutableList()
+                        nuevoTablero[idx] = ""
+                        onActualizarPartida(partida.copy(tablero = nuevoTablero))
+                        celdaSeleccionada = null
+                    }
+                ) {
+                    Text("Borrar")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun TableroScrabble15x15(
+    tablero: List<String>,
+    celdaSeleccionada: Int?,
+    onCeldaClick: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .border(1.dp, Color.DarkGray)
+    ) {
+        for (fila in 0 until 15) {
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                for (col in 0 until 15) {
+                    val idx = fila * 15 + col
+                    val letra = tablero[idx]
+                    val tipo = obtenerTipoCasilla(fila, col)
+                    val colorFondo = if (letra.isNotEmpty()) {
+                        Color(0xFFF5E6C4) // Color ficha de madera
+                    } else {
+                        colorDeCasilla(tipo)
+                    }
+                    val bordeColor = if (celdaSeleccionada == idx) Color.Black else Color.White
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(colorFondo, RoundedCornerShape(1.dp))
+                            .border(0.5.dp, bordeColor)
+                            .clickable { onCeldaClick(idx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (letra.isNotEmpty()) {
+                            Text(
+                                text = letra,
+                                fontSize = if (letra.length > 1) 8.sp else 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.Black
+                            )
+                        } else if (tipo.isNotEmpty()) {
+                            Text(
+                                text = tipo,
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -215,24 +522,32 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
     }
 }
 
-/**
- * Quita tildes manteniendo la ñ intacta.
- */
-fun limpiarPalabra(texto: String): String {
-    val minusculas = texto.lowercase()
-    val protegida = minusculas.replace("ñ", "\u0001")
-    val normalizada = Normalizer.normalize(protegida, Normalizer.Form.NFD)
-        .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-    return normalizada.replace("\u0001", "ñ")
+fun obtenerTipoCasilla(fila: Int, col: Int): String {
+    if (fila == 7 && col == 7) return "★"
+    val r = minOf(fila, 14 - fila)
+    val c = minOf(col, 14 - col)
+    val a = minOf(r, c)
+    val b = maxOf(r, c)
+    return when {
+        (a == 0 && b == 0) || (a == 0 && b == 7) -> "TP"
+        (a == b && a in 1..4) -> "DP"
+        (a == 1 && b == 5) || (a == 5 && b == 5) -> "TL"
+        (a == 0 && b == 3) || (a == 2 && b == 6) || (a == 3 && b == 7) || (a == 6 && b == 6) -> "DL"
+        else -> ""
+    }
 }
 
-/**
- * Convierte lo que escribís en el input en una lista de fichas.
- * Respeta (ch), (ll) y (rr) entre paréntesis como una sola ficha indivisible.
- * Ej: "a(ch)e(ll)?" -> ["a", "ch", "e", "ll", "?"]
- */
+fun colorDeCasilla(tipo: String): Color = when (tipo) {
+    "TP" -> Color(0xFFD32F2F) // Rojo Triple Palabra
+    "DP" -> Color(0xFFEC7063) // Rosa Doble Palabra
+    "TL" -> Color(0xFF1976D2) // Azul Triple Letra
+    "DL" -> Color(0xFF64B5F6) // Celeste Doble Letra
+    "★" -> Color(0xFFF39C12)  // Centro
+    else -> Color(0xFFE8F0E8) // Normal
+}
+
 fun tokenizarInputConParentesis(input: String): List<String> {
-    val limpio = limpiarPalabra(input).replace(" ", "")
+    val limpio = input.lowercase().replace(" ", "")
     val fichas = mutableListOf<String>()
     var i = 0
     while (i < limpio.length) {
@@ -260,9 +575,6 @@ fun tokenizarInputConParentesis(input: String): List<String> {
     return fichas
 }
 
-/**
- * Convierte una palabra del diccionario en fichas posibles de Scrabble en español.
- */
 fun tokenizarPalabraDiccionario(palabra: String): List<String> {
     val fichas = mutableListOf<String>()
     var i = 0
