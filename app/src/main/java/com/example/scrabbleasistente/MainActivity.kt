@@ -69,7 +69,8 @@ data class ResultadoPalabra(
     val puntos: Int,
     val fila: Int,
     val col: Int,
-    val horizontal: Boolean
+    val horizontal: Boolean,
+    val esBingo: Boolean = false
 )
 
 private const val PREFS_NAME = "scrabble_asistente_prefs"
@@ -136,7 +137,6 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
     var cargandoDiccionario by remember { mutableStateOf(true) }
     var errorCarga by remember { mutableStateOf<String?>(null) }
 
-    // Carga inicial desde SharedPreferences
     var partidas by remember { mutableStateOf(cargarPartidas(context)) }
     var partidaActivaId by remember { mutableStateOf<String?>(null) }
 
@@ -145,7 +145,6 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
         guardarPartidas(context, nuevas)
     }
 
-    // Carga rápida e indexación por largo en una sola pasada
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             try {
@@ -405,7 +404,6 @@ fun PantallaTablero(
                 .padding(padding)
                 .padding(horizontal = 8.dp)
         ) {
-            // TABLERO 15x15
             TableroScrabble15x15(
                 tablero = partida.tablero,
                 celdaSeleccionada = celdaSeleccionada,
@@ -417,7 +415,6 @@ fun PantallaTablero(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // FICHAS DEL ATRIL + BOTÓN BUSCAR
             OutlinedTextField(
                 value = partida.misFichas,
                 onValueChange = { nuevas ->
@@ -435,7 +432,7 @@ fun PantallaTablero(
                     if (partida.misFichas.isBlank() || indicePorLargo.isEmpty()) return@Button
                     buscando = true
                     scope.launch(Dispatchers.Default) {
-                        val encontradas = buscarJugadasEnTablero(
+                        val encontradas = buscarMejoresJugadas(
                             indicePorLargo = indicePorLargo,
                             tablero = partida.tablero,
                             fichasRaw = partida.misFichas
@@ -456,16 +453,16 @@ fun PantallaTablero(
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Buscando jugadas...")
+                    Text("Buscando las mejores jugadas...")
                 } else {
-                    Text("Buscar jugadas en tablero")
+                    Text("Buscar mejores jugadas")
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Resultados: ${resultados.size} (tocá una para colocarla)",
+                text = "Mejores jugadas: ${resultados.size} (tocá una para colocarla)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
@@ -478,6 +475,7 @@ fun PantallaTablero(
             ) {
                 items(resultados) { item ->
                     val flecha = if (item.horizontal) "→" else "↓"
+                    val extraBingo = if (item.esBingo) " · ¡BINGO +50!" else ""
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -494,7 +492,7 @@ fun PantallaTablero(
                                 resultados = emptyList()
                             },
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            containerColor = if (item.esBingo) Color(0xFFFFF3CD) else MaterialTheme.colorScheme.surfaceVariant
                         )
                     ) {
                         Row(
@@ -506,7 +504,7 @@ fun PantallaTablero(
                         ) {
                             Column {
                                 Text(
-                                    text = item.palabra.uppercase(),
+                                    text = item.palabra.uppercase() + extraBingo,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -518,9 +516,9 @@ fun PantallaTablero(
                             }
                             Text(
                                 text = "${item.puntos} pts",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -529,7 +527,6 @@ fun PantallaTablero(
         }
     }
 
-    // Diálogo manual para colocar palabras (Horizontal o Vertical) o borrar una celda
     if (celdaSeleccionada != null) {
         val idx = celdaSeleccionada!!
         val filaInicio = idx / 15
@@ -733,11 +730,64 @@ fun tokenizarPalabraDiccionario(palabra: String): List<String> {
     return fichas
 }
 
+fun valorFicha(ficha: String): Int = when (ficha) {
+    "a", "e", "o", "i", "s", "n", "l", "r", "u", "t" -> 1
+    "d", "g" -> 2
+    "c", "b", "m", "p" -> 3
+    "h", "f", "v", "y" -> 4
+    "ch", "q" -> 5
+    "j", "ll", "ñ", "rr", "x" -> 8
+    "z" -> 10
+    else -> 0
+}
+
 /**
- * Busca jugadas usando únicamente las palabras de largo posible
- * y los tokens/puntajes ya pre-calculados.
+ * Calcula los puntos REALES de la jugada en el tablero:
+ * - Aplica DL, TL, DP, TP y ★ solo sobre las fichas nuevas.
+ * - Suma +50 si se usaron 7 o más fichas nuevas (Bingo/Scrabble).
  */
-fun buscarJugadasEnTablero(
+fun calcularPuntosConTablero(
+    tablero: List<String>,
+    tokens: List<String>,
+    filaInicio: Int,
+    colInicio: Int,
+    horizontal: Boolean
+): Pair<Int, Boolean> {
+    var suma = 0
+    var multPalabra = 1
+    var fichasNuevas = 0
+
+    for (i in tokens.indices) {
+        val r = if (horizontal) filaInicio else filaInicio + i
+        val c = if (horizontal) colInicio + i else colInicio
+        val yaOcupada = tablero[r * 15 + c].isNotEmpty()
+        var ptsLetra = valorFicha(tokens[i])
+
+        if (!yaOcupada) {
+            fichasNuevas++
+            when (obtenerTipoCasilla(r, c)) {
+                "DL" -> ptsLetra *= 2
+                "TL" -> ptsLetra *= 3
+                "DP", "★" -> multPalabra *= 2
+                "TP" -> multPalabra *= 3
+            }
+        }
+        suma += ptsLetra
+    }
+
+    var total = suma * multPalabra
+    val esBingo = fichasNuevas >= 7
+    if (esBingo) {
+        total += 50
+    }
+    return total to esBingo
+}
+
+/**
+ * Busca las MEJORES jugadas por puntuación real en todo el tablero,
+ * sin cortar la búsqueda antes de revisar las palabras largas.
+ */
+fun buscarMejoresJugadas(
     indicePorLargo: Map<Int, List<PalabraIndexada>>,
     tablero: List<String>,
     fichasRaw: String
@@ -752,28 +802,40 @@ fun buscarJugadasEnTablero(
     }
 
     val tableroVacio = tablero.all { it.isEmpty() }
-    val resultados = mutableListOf<ResultadoPalabra>()
+    val mejores = ArrayList<ResultadoPalabra>(500)
     val vistas = HashSet<String>()
 
     if (tableroVacio) {
-        val maxLargo = (fichasUsuario.size + 4).coerceAtMost(15)
-        for (largo in 2..maxLargo) {
+        val maxLargo = (fichasUsuario.size).coerceAtMost(15)
+        for (largo in maxLargo downTo 2) {
             val grupo = indicePorLargo[largo] ?: continue
             for (p in grupo) {
                 if (puedeFormarse(p.tokens, conteoAtril, comodines)) {
-                    val colInicio = (7 - p.tokens.size / 2).coerceAtLeast(0)
-                    if (colInicio + p.tokens.size <= 15) {
-                        resultados.add(
-                            ResultadoPalabra(
-                                palabra = p.texto,
-                                tokens = p.tokens,
-                                puntos = p.puntosBase,
-                                fila = 7,
-                                col = colInicio,
-                                horizontal = true
-                            )
-                        )
+                    // Probamos las distintas posiciones horizontales que cubren el centro (7,7)
+                    val minCol = (7 - p.tokens.size + 1).coerceAtLeast(0)
+                    val maxCol = 7.coerceAtMost(15 - p.tokens.size)
+                    var mejorPts = -1
+                    var mejorCol = minCol
+                    var mejorBingo = false
+                    for (col in minCol..maxCol) {
+                        val (pts, bingo) = calcularPuntosConTablero(tablero, p.tokens, 7, col, true)
+                        if (pts > mejorPts) {
+                            mejorPts = pts
+                            mejorCol = col
+                            mejorBingo = bingo
+                        }
                     }
+                    mejores.add(
+                        ResultadoPalabra(
+                            palabra = p.texto,
+                            tokens = p.tokens,
+                            puntos = mejorPts,
+                            fila = 7,
+                            col = mejorCol,
+                            horizontal = true,
+                            esBingo = mejorBingo
+                        )
+                    )
                 }
             }
         }
@@ -788,8 +850,9 @@ fun buscarJugadasEnTablero(
             }
         }
 
+        // Revisamos de la más larga a la más corta para priorizar bingos y jugadas grandes
         val maxLargo = (fichasUsuario.size + 1).coerceAtMost(15)
-        for (largo in 2..maxLargo) {
+        for (largo in maxLargo downTo 2) {
             val grupo = indicePorLargo[largo] ?: continue
             for (p in grupo) {
                 val tokens = p.tokens
@@ -803,48 +866,52 @@ fun buscarJugadasEnTablero(
                     if (!puedeFormarse(sinAncla, conteoAtril, comodines)) continue
 
                     for ((ar, ac) in posicionesAncla) {
+                        // HORIZONTAL (→)
                         val colH = ac - pos
                         if (cabeEnTablero(tablero, tokens, ar, colH, horizontal = true)) {
                             val clave = "${p.texto}-$ar-$colH-H"
                             if (vistas.add(clave)) {
-                                resultados.add(
+                                val (pts, bingo) = calcularPuntosConTablero(tablero, tokens, ar, colH, true)
+                                mejores.add(
                                     ResultadoPalabra(
                                         palabra = p.texto,
                                         tokens = tokens,
-                                        puntos = p.puntosBase,
+                                        puntos = pts,
                                         fila = ar,
                                         col = colH,
-                                        horizontal = true
+                                        horizontal = true,
+                                        esBingo = bingo
                                     )
                                 )
                             }
                         }
 
+                        // VERTICAL (↓)
                         val filaV = ar - pos
                         if (cabeEnTablero(tablero, tokens, filaV, ac, horizontal = false)) {
                             val clave = "${p.texto}-$filaV-$ac-V"
                             if (vistas.add(clave)) {
-                                resultados.add(
+                                val (pts, bingo) = calcularPuntosConTablero(tablero, tokens, filaV, ac, false)
+                                mejores.add(
                                     ResultadoPalabra(
                                         palabra = p.texto,
                                         tokens = tokens,
-                                        puntos = p.puntosBase,
+                                        puntos = pts,
                                         fila = filaV,
                                         col = ac,
-                                        horizontal = false
+                                        horizontal = false,
+                                        esBingo = bingo
                                     )
                                 )
                             }
                         }
                     }
                 }
-                if (resultados.size >= 300) break
             }
-            if (resultados.size >= 300) break
         }
     }
 
-    return resultados.sortedWith(
+    return mejores.sortedWith(
         compareByDescending<ResultadoPalabra> { it.puntos }
             .thenByDescending { it.palabra.length }
             .thenBy { it.palabra }
@@ -927,17 +994,5 @@ fun puedeFormarse(
 }
 
 fun calcularPuntos(tokens: List<String>): Int {
-    return tokens.sumOf { ficha ->
-        val valor: Int = when (ficha) {
-            "a", "e", "o", "i", "s", "n", "l", "r", "u", "t" -> 1
-            "d", "g" -> 2
-            "c", "b", "m", "p" -> 3
-            "h", "f", "v", "y" -> 4
-            "ch", "q" -> 5
-            "j", "ll", "ñ", "rr", "x" -> 8
-            "z" -> 10
-            else -> 0
-        }
-        valor
-    }
+    return tokens.sumOf { ficha -> valorFicha(ficha) }
 }
