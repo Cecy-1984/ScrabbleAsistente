@@ -65,7 +65,6 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
     var cargandoDiccionario by remember { mutableStateOf(true) }
     var errorCarga by remember { mutableStateOf<String?>(null) }
 
-    // Lista de partidas en memoria y partida abierta actualmente
     var partidas by remember { mutableStateOf<List<Partida>>(emptyList()) }
     var partidaActivaId by remember { mutableStateOf<String?>(null) }
 
@@ -107,12 +106,8 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
                 partidas = partidas + nueva
                 partidaActivaId = nueva.id
             },
-            onAbrirPartida = { id ->
-                partidaActivaId = id
-            },
-            onEliminarPartida = { id ->
-                partidas = partidas.filterNot { it.id == id }
-            }
+            onAbrirPartida = { id -> partidaActivaId = id },
+            onEliminarPartida = { id -> partidas = partidas.filterNot { it.id == id } }
         )
     } else {
         PantallaTablero(
@@ -297,7 +292,8 @@ fun PantallaTablero(
 ) {
     val scope = rememberCoroutineScope()
     var celdaSeleccionada by remember { mutableStateOf<Int?>(null) }
-    var textoCelda by remember { mutableStateOf("") }
+    var textoPalabra by remember { mutableStateOf("") }
+    var direccionHorizontal by remember { mutableStateOf(true) } // true = Derecha, false = Abajo
     var resultados by remember { mutableStateOf<List<ResultadoPalabra>>(emptyList()) }
     var buscando by remember { mutableStateOf(false) }
 
@@ -325,7 +321,7 @@ fun PantallaTablero(
                 celdaSeleccionada = celdaSeleccionada,
                 onCeldaClick = { index ->
                     celdaSeleccionada = index
-                    textoCelda = partida.tablero[index]
+                    textoPalabra = partida.tablero[index]
                 }
             )
 
@@ -421,33 +417,65 @@ fun PantallaTablero(
         }
     }
 
-    // Diálogo para poner o borrar una letra en la celda tocada
+    // Diálogo para colocar una palabra entera (Horizontal o Vertical) o borrar la celda
     if (celdaSeleccionada != null) {
         val idx = celdaSeleccionada!!
-        val fila = (idx / 15) + 1
-        val col = (idx % 15) + 1
+        val filaInicio = idx / 15
+        val colInicio = idx % 15
+
         AlertDialog(
             onDismissRequest = { celdaSeleccionada = null },
-            title = { Text("Celda F$fila - C$col") },
+            title = { Text("Desde F${filaInicio + 1} - C${colInicio + 1}") },
             text = {
-                OutlinedTextField(
-                    value = textoCelda,
-                    onValueChange = { if (it.length <= 2) textoCelda = it.uppercase() },
-                    label = { Text("Letra (ej: A, Ñ, CH, LL, RR)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = textoPalabra,
+                        onValueChange = { textoPalabra = it },
+                        label = { Text("Palabra (ej: CASA, (CH)ICO, C?SA)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Usá ? o * para comodines. Para fichas dobles usá (ch), (ll) o (rr).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = direccionHorizontal,
+                            onClick = { direccionHorizontal = true },
+                            label = { Text("→ Derecha") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = !direccionHorizontal,
+                            onClick = { direccionHorizontal = false },
+                            label = { Text("↓ Abajo") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         val nuevoTablero = partida.tablero.toMutableList()
-                        nuevoTablero[idx] = textoCelda.trim().uppercase()
+                        val tokens = tokenizarInputConParentesis(textoPalabra)
+                        tokens.forEachIndexed { offset, token ->
+                            val r = if (direccionHorizontal) filaInicio else filaInicio + offset
+                            val c = if (direccionHorizontal) colInicio + offset else colInicio
+                            if (r in 0..14 && c in 0..14) {
+                                nuevoTablero[r * 15 + c] = if (token == "?") "?" else token.uppercase()
+                            }
+                        }
                         onActualizarPartida(partida.copy(tablero = nuevoTablero))
                         celdaSeleccionada = null
                     }
                 ) {
-                    Text("Guardar")
+                    Text("Colocar")
                 }
             },
             dismissButton = {
@@ -459,7 +487,7 @@ fun PantallaTablero(
                         celdaSeleccionada = null
                     }
                 ) {
-                    Text("Borrar")
+                    Text("Borrar celda")
                 }
             }
         )
@@ -484,10 +512,10 @@ fun TableroScrabble15x15(
                     val idx = fila * 15 + col
                     val letra = tablero[idx]
                     val tipo = obtenerTipoCasilla(fila, col)
-                    val colorFondo = if (letra.isNotEmpty()) {
-                        Color(0xFFF5E6C4) // Color ficha de madera
-                    } else {
-                        colorDeCasilla(tipo)
+                    val colorFondo = when {
+                        letra == "?" -> Color(0xFFD6EAF8) // Celeste claro para comodín en tablero
+                        letra.isNotEmpty() -> Color(0xFFF5E6C4) // Color ficha de madera
+                        else -> colorDeCasilla(tipo)
                     }
                     val bordeColor = if (celdaSeleccionada == idx) Color.Black else Color.White
 
@@ -505,7 +533,7 @@ fun TableroScrabble15x15(
                                 text = letra,
                                 fontSize = if (letra.length > 1) 8.sp else 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.Black
+                                color = if (letra == "?") Color(0xFF154360) else Color.Black
                             )
                         } else if (tipo.isNotEmpty()) {
                             Text(
@@ -538,12 +566,12 @@ fun obtenerTipoCasilla(fila: Int, col: Int): String {
 }
 
 fun colorDeCasilla(tipo: String): Color = when (tipo) {
-    "TP" -> Color(0xFFD32F2F) // Rojo Triple Palabra
-    "DP" -> Color(0xFFEC7063) // Rosa Doble Palabra
-    "TL" -> Color(0xFF1976D2) // Azul Triple Letra
-    "DL" -> Color(0xFF64B5F6) // Celeste Doble Letra
-    "★" -> Color(0xFFF39C12)  // Centro
-    else -> Color(0xFFE8F0E8) // Normal
+    "TP" -> Color(0xFFD32F2F)
+    "DP" -> Color(0xFFEC7063)
+    "TL" -> Color(0xFF1976D2)
+    "DL" -> Color(0xFF64B5F6)
+    "★" -> Color(0xFFF39C12)
+    else -> Color(0xFFE8F0E8)
 }
 
 fun tokenizarInputConParentesis(input: String): List<String> {
