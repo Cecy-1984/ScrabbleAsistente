@@ -46,6 +46,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+class PalabraIndexada(
+    val texto: String,
+    val tokens: List<String>,
+    val puntosBase: Int
+)
+
 data class Partida(
     val id: String = UUID.randomUUID().toString(),
     val nombreOponente: String,
@@ -55,36 +61,50 @@ data class Partida(
 
 data class ResultadoPalabra(
     val palabra: String,
-    val puntos: Int
+    val tokens: List<String>,
+    val puntos: Int,
+    val fila: Int,
+    val col: Int,
+    val horizontal: Boolean
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
-    var diccionario by remember { mutableStateOf<List<String>>(emptyList()) }
+    var indicePorLargo by remember { mutableStateOf>>(emptyMap()) }
+    var totalPalabras by remember { mutableStateOf(0) }
     var cargandoDiccionario by remember { mutableStateOf(true) }
     var errorCarga by remember { mutableStateOf<String?>(null) }
 
     var partidas by remember { mutableStateOf<List<Partida>>(emptyList()) }
     var partidaActivaId by remember { mutableStateOf<String?>(null) }
 
-    // Carga ultra rápida del diccionario sin Regex ni Normalizer en bucle
+    // Carga rápida e indexación por largo en una sola pasada
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             try {
-                val palabras = ArrayList<String>(640000)
+                val mapa = HashMap<Int, MutableList<PalabraIndexada>>(16)
+                var contador = 0
                 assets.open("diccionario.txt").use { inputStream ->
                     BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 65536).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
                             val limpia = line!!.trim().lowercase().replace("-", "ñ")
-                            if (limpia.length >= 2) {
-                                palabras.add(limpia)
+                            if (limpia.length in 2..15) {
+                                val tokens = tokenizarPalabraDiccionario(limpia)
+                                val item = PalabraIndexada(
+                                    texto = limpia,
+                                    tokens = tokens,
+                                    puntosBase = calcularPuntos(tokens)
+                                )
+                                mapa.getOrPut(tokens.size) { mutableListOf() }.add(item)
+                                contador++
                             }
                         }
                     }
                 }
-                diccionario = palabras
+                indicePorLargo = mapa
+                totalPalabras = contador
             } catch (e: Exception) {
                 errorCarga = "No se encontró app/src/main/assets/diccionario.txt"
             } finally {
@@ -99,7 +119,7 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
         PantallaListaPartidas(
             partidas = partidas,
             cargandoDiccionario = cargandoDiccionario,
-            totalPalabras = diccionario.size,
+            totalPalabras = totalPalabras,
             errorCarga = errorCarga,
             onCrearPartida = { nombre ->
                 val nueva = Partida(nombreOponente = nombre.trim())
@@ -112,7 +132,7 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
     } else {
         PantallaTablero(
             partida = partidaActiva,
-            diccionario = diccionario,
+            indicePorLargo = indicePorLargo,
             cargandoDiccionario = cargandoDiccionario,
             onVolver = { partidaActivaId = null },
             onActualizarPartida = { actualizada ->
@@ -161,7 +181,7 @@ fun PantallaListaPartidas(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Cargando diccionario...", style = MaterialTheme.typography.bodySmall)
+                        Text("Cargando e indexando diccionario...", style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 errorCarga != null -> {
@@ -285,7 +305,7 @@ fun PantallaListaPartidas(
 @Composable
 fun PantallaTablero(
     partida: Partida,
-    diccionario: List<String>,
+    indicePorLargo: Map<Int, List<PalabraIndexada>>,
     cargandoDiccionario: Boolean,
     onVolver: () -> Unit,
     onActualizarPartida: (Partida) -> Unit
@@ -293,7 +313,7 @@ fun PantallaTablero(
     val scope = rememberCoroutineScope()
     var celdaSeleccionada by remember { mutableStateOf<Int?>(null) }
     var textoPalabra by remember { mutableStateOf("") }
-    var direccionHorizontal by remember { mutableStateOf(true) } // true = Derecha, false = Abajo
+    var direccionHorizontal by remember { mutableStateOf(true) }
     var resultados by remember { mutableStateOf<List<ResultadoPalabra>>(emptyList()) }
     var buscando by remember { mutableStateOf(false) }
 
@@ -342,11 +362,12 @@ fun PantallaTablero(
 
             Button(
                 onClick = {
-                    if (partida.misFichas.isBlank() || diccionario.isEmpty()) return@Button
+                    if (partida.misFichas.isBlank() || indicePorLargo.isEmpty()) return@Button
                     buscando = true
                     scope.launch(Dispatchers.Default) {
-                        val encontradas = buscarPalabras(
-                            diccionario = diccionario,
+                        val encontradas = buscarJugadasEnTablero(
+                            indicePorLargo = indicePorLargo,
+                            tablero = partida.tablero,
                             fichasRaw = partida.misFichas
                         )
                         withContext(Dispatchers.Main) {
@@ -365,16 +386,16 @@ fun PantallaTablero(
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Buscando...")
+                    Text("Buscando jugadas...")
                 } else {
-                    Text("Buscar palabras")
+                    Text("Buscar jugadas en tablero")
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Resultados: ${resultados.size} (ordenados por puntaje)",
+                text = "Resultados: ${resultados.size} (tocá una para colocarla)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
@@ -386,8 +407,22 @@ fun PantallaTablero(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(resultados) { item ->
+                    val flecha = if (item.horizontal) "→" else "↓"
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val nuevoTablero = partida.tablero.toMutableList()
+                                item.tokens.forEachIndexed { offset, token ->
+                                    val r = if (item.horizontal) item.fila else item.fila + offset
+                                    val c = if (item.horizontal) item.col + offset else item.col
+                                    if (r in 0..14 && c in 0..14) {
+                                        nuevoTablero[r * 15 + c] = token.uppercase()
+                                    }
+                                }
+                                onActualizarPartida(partida.copy(tablero = nuevoTablero))
+                                resultados = emptyList()
+                            },
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant
                         )
@@ -399,11 +434,18 @@ fun PantallaTablero(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = item.palabra.uppercase(),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column {
+                                Text(
+                                    text = item.palabra.uppercase(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "F${item.fila + 1} - C${item.col + 1} $flecha (tocá para colocar)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
                                 text = "${item.puntos} pts",
                                 style = MaterialTheme.typography.bodySmall,
@@ -417,7 +459,7 @@ fun PantallaTablero(
         }
     }
 
-    // Diálogo para colocar una palabra entera (Horizontal o Vertical) o borrar la celda
+    // Diálogo manual para colocar palabras (Horizontal o Vertical) o borrar una celda
     if (celdaSeleccionada != null) {
         val idx = celdaSeleccionada!!
         val filaInicio = idx / 15
@@ -513,8 +555,8 @@ fun TableroScrabble15x15(
                     val letra = tablero[idx]
                     val tipo = obtenerTipoCasilla(fila, col)
                     val colorFondo = when {
-                        letra == "?" -> Color(0xFFD6EAF8) // Celeste claro para comodín en tablero
-                        letra.isNotEmpty() -> Color(0xFFF5E6C4) // Color ficha de madera
+                        letra == "?" -> Color(0xFFD6EAF8)
+                        letra.isNotEmpty() -> Color(0xFFF5E6C4)
                         else -> colorDeCasilla(tipo)
                     }
                     val bordeColor = if (celdaSeleccionada == idx) Color.Black else Color.White
@@ -621,25 +663,118 @@ fun tokenizarPalabraDiccionario(palabra: String): List<String> {
     return fichas
 }
 
-fun buscarPalabras(diccionario: List<String>, fichasRaw: String): List<ResultadoPalabra> {
+/**
+ * Busca jugadas usando únicamente las palabras de largo posible
+ * y los tokens/puntajes ya pre-calculados.
+ */
+fun buscarJugadasEnTablero(
+    indicePorLargo: Map<Int, List<PalabraIndexada>>,
+    tablero: List<String>,
+    fichasRaw: String
+): List<ResultadoPalabra> {
     val fichasUsuario = tokenizarInputConParentesis(fichasRaw)
     val comodines = fichasUsuario.count { it == "?" }
-    val conteoFichas = mutableMapOf<String, Int>()
+    val conteoAtril = mutableMapOf<String, Int>()
     for (f in fichasUsuario) {
         if (f != "?") {
-            conteoFichas[f] = (conteoFichas[f] ?: 0) + 1
+            conteoAtril[f] = (conteoAtril[f] ?: 0) + 1
         }
     }
 
-    val maxLargo = fichasUsuario.size + 4
+    val tableroVacio = tablero.all { it.isEmpty() }
     val resultados = mutableListOf<ResultadoPalabra>()
+    val vistas = HashSet<String>()
 
-    for (palabra in diccionario) {
-        if (palabra.length > maxLargo) continue
+    if (tableroVacio) {
+        val maxLargo = (fichasUsuario.size + 4).coerceAtMost(15)
+        for (largo in 2..maxLargo) {
+            val grupo = indicePorLargo[largo] ?: continue
+            for (p in grupo) {
+                if (puedeFormarse(p.tokens, conteoAtril, comodines)) {
+                    val colInicio = (7 - p.tokens.size / 2).coerceAtLeast(0)
+                    if (colInicio + p.tokens.size <= 15) {
+                        resultados.add(
+                            ResultadoPalabra(
+                                palabra = p.texto,
+                                tokens = p.tokens,
+                                puntos = p.puntosBase,
+                                fila = 7,
+                                col = colInicio,
+                                horizontal = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        // Recolectamos las letras que ya están puestas en el tablero como anclas
+        val anclasPorLetra = mutableMapOf<String, MutableList<Pair<Int, Int>>>()
+        for (r in 0..14) {
+            for (c in 0..14) {
+                val t = tablero[r * 15 + c].lowercase()
+                if (t.isNotEmpty() && t != "?") {
+                    anclasPorLetra.getOrPut(t) { mutableListOf() }.add(r to c)
+                }
+            }
+        }
 
-        val tokens = tokenizarPalabraDiccionario(palabra)
-        if (puedeFormarse(tokens, conteoFichas, comodines)) {
-            resultados.add(ResultadoPalabra(palabra, calcularPuntos(tokens)))
+        val maxLargo = (fichasUsuario.size + 1).coerceAtMost(15)
+        for (largo in 2..maxLargo) {
+            val grupo = indicePorLargo[largo] ?: continue
+            for (p in grupo) {
+                val tokens = p.tokens
+
+                for (pos in tokens.indices) {
+                    val letraAncla = tokens[pos]
+                    val posicionesAncla = anclasPorLetra[letraAncla] ?: continue
+
+                    // Verificar si tenemos las demás fichas en el atril
+                    val sinAncla = tokens.toMutableList()
+                    sinAncla.removeAt(pos)
+                    if (!puedeFormarse(sinAncla, conteoAtril, comodines)) continue
+
+                    for ((ar, ac) in posicionesAncla) {
+                        // 1) Probar HORIZONTAL (→)
+                        val colH = ac - pos
+                        if (cabeEnTablero(tablero, tokens, ar, colH, horizontal = true)) {
+                            val clave = "${p.texto}-$ar-$colH-H"
+                            if (vistas.add(clave)) {
+                                resultados.add(
+                                    ResultadoPalabra(
+                                        palabra = p.texto,
+                                        tokens = tokens,
+                                        puntos = p.puntosBase,
+                                        fila = ar,
+                                        col = colH,
+                                        horizontal = true
+                                    )
+                                )
+                            }
+                        }
+
+                        // 2) Probar VERTICAL (↓)
+                        val filaV = ar - pos
+                        if (cabeEnTablero(tablero, tokens, filaV, ac, horizontal = false)) {
+                            val clave = "${p.texto}-$filaV-$ac-V"
+                            if (vistas.add(clave)) {
+                                resultados.add(
+                                    ResultadoPalabra(
+                                        palabra = p.texto,
+                                        tokens = tokens,
+                                        puntos = p.puntosBase,
+                                        fila = filaV,
+                                        col = ac,
+                                        horizontal = false
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                if (resultados.size >= 300) break
+            }
+            if (resultados.size >= 300) break
         }
     }
 
@@ -647,7 +782,46 @@ fun buscarPalabras(diccionario: List<String>, fichasRaw: String): List<Resultado
         compareByDescending<ResultadoPalabra> { it.puntos }
             .thenByDescending { it.palabra.length }
             .thenBy { it.palabra }
-    )
+    ).take(150)
+}
+
+fun cabeEnTablero(
+    tablero: List<String>,
+    tokens: List<String>,
+    filaInicio: Int,
+    colInicio: Int,
+    horizontal: Boolean
+): Boolean {
+    val len = tokens.size
+    if (horizontal) {
+        if (filaInicio !in 0..14 || colInicio < 0 || colInicio + len > 15) return false
+        if (colInicio > 0 && tablero[filaInicio * 15 + (colInicio - 1)].isNotEmpty()) return false
+        if (colInicio + len < 15 && tablero[filaInicio * 15 + (colInicio + len)].isNotEmpty()) return false
+    } else {
+        if (colInicio !in 0..14 || filaInicio < 0 || filaInicio + len > 15) return false
+        if (filaInicio > 0 && tablero[(filaInicio - 1) * 15 + colInicio].isNotEmpty()) return false
+        if (filaInicio + len < 15 && tablero[(filaInicio + len) * 15 + colInicio].isNotEmpty()) return false
+    }
+
+    var pusoNueva = false
+    for (i in tokens.indices) {
+        val r = if (horizontal) filaInicio else filaInicio + i
+        val c = if (horizontal) colInicio + i else colInicio
+        val actual = tablero[r * 15 + c].lowercase()
+        if (actual.isEmpty()) {
+            pusoNueva = true
+            if (horizontal) {
+                if (r > 0 && tablero[(r - 1) * 15 + c].isNotEmpty()) return false
+                if (r < 14 && tablero[(r + 1) * 15 + c].isNotEmpty()) return false
+            } else {
+                if (c > 0 && tablero[r * 15 + (c - 1)].isNotEmpty()) return false
+                if (c < 14 && tablero[r * 15 + (c + 1)].isNotEmpty()) return false
+            }
+        } else if (actual != tokens[i]) {
+            return false
+        }
+    }
+    return pusoNueva
 }
 
 fun puedeFormarse(
