@@ -63,7 +63,8 @@ fun ScrabbleAsistenteApp(assets: android.content.res.AssetManager) {
                     BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
-                            val limpia = limpiarPalabra(line!!.trim())
+                            val conEnie = line!!.trim().replace("-", "ñ")
+                            val limpia = limpiarPalabra(conEnie)
                             if (limpia.length >= 2) {
                                 palabras.add(limpia)
                             }
@@ -242,7 +243,6 @@ fun tokenizarInputConParentesis(input: String): List<String> {
                 if (contenido == "ch" || contenido == "ll" || contenido == "rr") {
                     fichas.add(contenido)
                 } else {
-                    // Si escribiste otra cosa entre paréntesis, la separa letra por letra
                     contenido.forEach { fichas.add(it.toString()) }
                 }
                 i = cierre + 1
@@ -291,7 +291,7 @@ fun buscarPalabras(diccionario: List<String>, fichasRaw: String): List<Resultado
         }
     }
 
-    val maxLargo = fichasUsuario.size + 4 // margen por si una ficha doble se forma con dos sueltas
+    val maxLargo = fichasUsuario.size + 4
     val resultados = mutableListOf<ResultadoPalabra>()
 
     for (palabra in diccionario) {
@@ -323,8 +323,6 @@ fun puedeFormarse(
         if (cant > 0) {
             mapa[token] = cant - 1
         } else if (token.length == 2) {
-            // Si la palabra tiene "ch", "ll" o "rr" y no tenemos la ficha doble,
-            // permitimos formarla si tenemos las dos letras sueltas (ej: 'c' + 'h')
             val c1 = token[0].toString()
             val c2 = token[1].toString()
             val n1 = mapa[c1] ?: 0
@@ -350,7 +348,7 @@ fun puedeFormarse(
 
 fun calcularPuntos(tokens: List<String>): Int {
     return tokens.sumOf { ficha ->
-        when (ficha) {
+        val valor: Int = when (ficha) {
             "a", "e", "o", "i", "s", "n", "l", "r", "u", "t" -> 1
             "d", "g" -> 2
             "c", "b", "m", "p" -> 3
@@ -360,5 +358,6 @@ fun calcularPuntos(tokens: List<String>): Int {
             "z" -> 10
             else -> 0
         }
+        valor
     }
 }
