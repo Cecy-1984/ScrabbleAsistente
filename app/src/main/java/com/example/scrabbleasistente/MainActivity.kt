@@ -11,13 +11,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -81,21 +88,81 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ScrabbleApp() {
     val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val prefs = remember { context.getSharedPreferences("games", 0) }
     var games by remember { mutableStateOf(loadGames(prefs.getString("data", "[]") ?: "[]")) }
     var currentId by remember { mutableStateOf<Long?>(null) }
     var newName by remember { mutableStateOf("") }
     var rack by remember { mutableStateOf("") }
     var selected by remember { mutableIntStateOf(-1) }
+    var horizontalTyping by remember { mutableStateOf(true) }
     var results by remember { mutableStateOf(listOf<Move>()) }
+    var previewMove by remember { mutableStateOf<Move?>(null) }
     var showNew by remember { mutableStateOf(false) }
+
+    val focusRequester = remember { FocusRequester() }
+    var typingBuffer by remember { mutableStateOf("") }
 
     fun save(list: List<Game>) {
         games = list
         prefs.edit().putString("data", encodeGames(list)).apply()
     }
 
+    fun updateCell(game: Game, index: Int, value: String) {
+        if (index !in 0..224) return
+        val b = game.board.toMutableList()
+        b[index] = value
+        save(games.map { if (it.id == game.id) it.copy(board = b) else it })
+        previewMove = null
+    }
+
+    fun applyMove(game: Game, move: Move) {
+        val b = game.board.toMutableList()
+        move.newTiles.forEach { (idx, letter) -> b[idx] = letter }
+        save(games.map { if (it.id == game.id) it.copy(board = b, rack = "") else it })
+        rack = ""
+        previewMove = null
+        results = emptyList()
+    }
+
+    fun stepForward(current: Int): Int {
+        val r = current / 15
+        val c = current % 15
+        return if (horizontalTyping) {
+            if (c < 14) current + 1 else current
+        } else {
+            if (r < 14) current + 15 else current
+        }
+    }
+
+    fun stepBackward(current: Int): Int {
+        val r = current / 15
+        val c = current % 15
+        return if (horizontalTyping) {
+            if (c > 0) current - 1 else current
+        } else {
+            if (r > 0) current - 15 else current
+        }
+    }
+
     val game = games.firstOrNull { it.id == currentId }
+
+    // Recalcula automáticamente las jugadas cuando cambia el tablero o el atril
+    LaunchedEffect(game?.board, rack) {
+        if (game != null && rack.isNotBlank()) {
+            results = findMoves(game.board, rack)
+        } else {
+            results = emptyList()
+            previewMove = null
+        }
+    }
+
+    LaunchedEffect(selected) {
+        if (selected >= 0) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
 
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF176B45))) {
         Surface(Modifier.fillMaxSize(), color = Color(0xFFF5F6F4)) {
@@ -126,7 +193,7 @@ fun ScrabbleApp() {
                                         currentId = item.id
                                         rack = item.rack
                                         selected = -1
-                                        results = emptyList()
+                                        previewMove = null
                                     }
                             ) {
                                 Row(
@@ -166,7 +233,7 @@ fun ScrabbleApp() {
                                     currentId = g.id
                                     rack = ""
                                     selected = -1
-                                    results = emptyList()
+                                    previewMove = null
                                     newName = ""
                                     showNew = false
                                 }) {
@@ -182,6 +249,64 @@ fun ScrabbleApp() {
                     }
                 }
             } else {
+                // Campo invisible para escribir directo sobre el tablero
+                BasicTextField(
+                    value = typingBuffer,
+                    onValueChange = { newText ->
+                        if (selected >= 0) {
+                            val clean = newText
+                                .uppercase()
+                                .filter { it in "ABCDEFGHIJKLMNÑOPQRSTUVWXYZ" }
+                            if (clean.isNotEmpty()) {
+                                val lastChar = clean.last().toString()
+                                updateCell(game, selected, lastChar)
+                                selected = stepForward(selected)
+                            }
+                        }
+                        typingBuffer = ""
+                    },
+                    textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                    cursorBrush = SolidColor(Color.Transparent),
+                    modifier = Modifier
+                        .size(1.dp)
+                        .focusRequester(focusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (selected >= 0 && event.type == KeyEventType.KeyDown) {
+                                when (event.key) {
+                                    Key.Backspace, Key.Delete -> {
+                                        if (game.board[selected].isNotEmpty()) {
+                                            updateCell(game, selected, "")
+                                        } else {
+                                            val prev = stepBackward(selected)
+                                            updateCell(game, prev, "")
+                                            selected = prev
+                                        }
+                                        true
+                                    }
+                                    Key.DirectionRight -> {
+                                        if (selected % 15 < 14) selected += 1
+                                        true
+                                    }
+                                    Key.DirectionLeft -> {
+                                        if (selected % 15 > 0) selected -= 1
+                                        true
+                                    }
+                                    Key.DirectionDown -> {
+                                        if (selected / 15 < 14) selected += 15
+                                        true
+                                    }
+                                    Key.DirectionUp -> {
+                                        if (selected / 15 > 0) selected -= 15
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                )
+
                 Column(
                     Modifier
                         .fillMaxSize()
@@ -190,20 +315,41 @@ fun ScrabbleApp() {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
+                            keyboard?.hide()
                             currentId = null
                             selected = -1
-                            results = emptyList()
+                            previewMove = null
                         }) {
                             Text("‹ Partidas")
                         }
                         Text(game.name, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     }
-                    Text(
-                        "Tocá una casilla para escribir o cambiar una letra.",
-                        fontSize = 12.sp,
-                        color = Color.Gray
-                    )
-                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "Tocá una casilla y copiá las letras:",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterChip(
+                                selected = horizontalTyping,
+                                onClick = { horizontalTyping = true },
+                                label = { Text("→ H", fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = !horizontalTyping,
+                                onClick = { horizontalTyping = false },
+                                label = { Text("↓ V", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // Tablero 15x15
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -214,36 +360,47 @@ fun ScrabbleApp() {
                             Row(Modifier.fillMaxWidth()) {
                                 for (c in 0 until 15) {
                                     val i = r * 15 + c
-                                    val letter = game.board[i]
+                                    val previewLetter = previewMove?.newTiles?.get(i)
+                                    val letter = previewLetter ?: game.board[i]
                                     val p = premium[i] ?: ""
                                     val bg = when {
-                                        letter.isNotEmpty() -> Color(0xFFFFE28A)
+                                        previewLetter != null -> Color(0xFF4CAF50)
+                                        game.board[i].isNotEmpty() -> Color(0xFFFFE28A)
                                         p == "PT" -> Color(0xFFE72D79)
                                         p == "PD" -> Color(0xFFEF806D)
                                         p == "LT" -> Color(0xFF1685B1)
                                         p == "LD" -> Color(0xFF8CCBF0)
                                         else -> Color(0xFFE5E8EC)
                                     }
-                                    val borderMod = if (selected == i) {
-                                        Modifier.border(2.dp, Color(0xFF176B45), RoundedCornerShape(2.dp))
-                                    } else {
-                                        Modifier
-                                    }
+                                    val isSelected = selected == i
                                     Box(
                                         Modifier
                                             .weight(1f)
                                             .aspectRatio(1f)
                                             .padding(1.dp)
-                                            .then(borderMod)
                                             .background(bg, RoundedCornerShape(2.dp))
-                                            .clickable { selected = i },
+                                            .then(
+                                                if (isSelected) {
+                                                    Modifier.border(2.dp, Color(0xFF176B45), RoundedCornerShape(2.dp))
+                                                } else Modifier
+                                            )
+                                            .clickable {
+                                                previewMove = null
+                                                selected = i
+                                                focusRequester.requestFocus()
+                                                keyboard?.show()
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = letter.ifEmpty { p },
                                             fontSize = if (letter.isNotEmpty()) 13.sp else 7.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (letter.isNotEmpty()) Color(0xFF3D321D) else Color.White,
+                                            color = when {
+                                                previewLetter != null -> Color.White
+                                                game.board[i].isNotEmpty() -> Color(0xFF3D321D)
+                                                else -> Color.White
+                                            },
                                             textAlign = TextAlign.Center
                                         )
                                     }
@@ -251,47 +408,37 @@ fun ScrabbleApp() {
                             }
                         }
                     }
-                    if (selected >= 0) {
-                        var edit by remember(selected, game.id) { mutableStateOf(game.board[selected]) }
+
+                    // Barra de acción rápida para la jugada previsualizada
+                    previewMove?.let { move ->
                         Row(
-                            Modifier.padding(top = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .background(Color(0xFFE8F5E9), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                "Casilla ${selected / 15 + 1}, ${selected % 15 + 1}",
-                                fontSize = 12.sp
+                                "${move.word} · ${move.score} pts",
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1B5E20)
                             )
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedTextField(
-                                value = edit,
-                                onValueChange = { input ->
-                                    edit = input
-                                        .uppercase()
-                                        .filter { ch -> ch in "ABCDEFGHIJKLMNÑOPQRSTUVWXYZ" }
-                                        .take(1)
-                                },
-                                modifier = Modifier.width(75.dp),
-                                singleLine = true,
-                                label = { Text("Letra") }
-                            )
-                            TextButton(onClick = {
-                                val b = game.board.toMutableList()
-                                b[selected] = edit
-                                save(games.map { if (it.id == game.id) it.copy(board = b) else it })
-                                selected = -1
-                            }) {
-                                Text("Guardar")
-                            }
-                            TextButton(onClick = {
-                                val b = game.board.toMutableList()
-                                b[selected] = ""
-                                save(games.map { if (it.id == game.id) it.copy(board = b) else it })
-                                selected = -1
-                            }) {
-                                Text("Borrar")
+                            Row {
+                                TextButton(onClick = { previewMove = null }) {
+                                    Text("Cancelar", fontSize = 12.sp)
+                                }
+                                Button(
+                                    onClick = { applyMove(game, move) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Aplicar", fontSize = 12.sp)
+                                }
                             }
                         }
                     }
+
                     Spacer(Modifier.height(10.dp))
                     Text("TUS SIETE FICHAS", fontWeight = FontWeight.Bold)
                     OutlinedTextField(
@@ -307,35 +454,60 @@ fun ScrabbleApp() {
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text("Ej.: CAAORGC") },
                         singleLine = true,
-                        supportingText = { Text("Usá ? para un comodín. ${rack.length}/7") }
+                        supportingText = { Text("Se buscan jugadas solas al escribir. Usá ? para comodín (${rack.length}/7)") }
                     )
-                    Button(
-                        onClick = { results = findMoves(game.board, rack) },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = rack.isNotBlank()
-                    ) {
-                        Text("BUSCAR JUGADAS")
-                    }
+
                     if (results.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("Jugadas encontradas: ${results.size}", fontWeight = FontWeight.Bold)
-                        results.take(100).forEach { move ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Jugadas sugeridas (${results.size}) — tocá una para verla en el tablero:",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        results.take(50).forEach { move ->
                             val dir = if (move.horizontal) "H" else "V"
                             val row = move.start / 15 + 1
                             val col = move.start % 15 + 1
-                            Text(
-                                "• ${move.word} · ${move.score} pts (Fila $row, Col $col, $dir)",
-                                modifier = Modifier.padding(vertical = 3.dp),
-                                fontSize = 13.sp
-                            )
+                            val isPreviewing = previewMove == move
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                                    .clickable {
+                                        keyboard?.hide()
+                                        selected = -1
+                                        previewMove = move
+                                    },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isPreviewing) Color(0xFFC8E6C9) else Color.White
+                                )
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${move.word}  (F$row, C$col, $dir)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        "${move.score} pts",
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF176B45)
+                                    )
+                                }
+                            }
                         }
+                    } else if (rack.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "No se encontraron jugadas con el vocabulario demo actual.",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Nota: el buscador usa un vocabulario de demostración; falta integrar el lexicón castellano completo y validar palabras cruzadas.",
-                        fontSize = 11.sp,
-                        color = Color.Gray
-                    )
                 }
             }
         }
