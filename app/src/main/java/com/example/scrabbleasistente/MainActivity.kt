@@ -483,6 +483,13 @@ fun detectarPalabraEnCelda(tablero: List<String>, idx: Int): PalabraEnTablero {
     }
 }
 
+/**
+ * Escáner calibrado para capturas de Scrabble GO:
+ * - Recorta el cuadrado 15x15 centrado a lo ancho.
+ * - Descarta el encabezado (puntajes/avatares) y el atril inferior.
+ * - Filtra multiplicadores (DL, TL, DP, TP, 2L, 3L, DW, TW, etc.).
+ * - Quita numeritos de puntaje pegados a las letras (ej: "A1" -> "A").
+ */
 fun escanearCapturaTablero(
     context: Context,
     uri: Uri,
@@ -490,52 +497,83 @@ fun escanearCapturaTablero(
 ) {
     try {
         val image = InputImage.fromFilePath(context, uri)
+        val imgAncho = image.width.toFloat().coerceAtLeast(1f)
+        val imgAlto = image.height.toFloat().coerceAtLeast(1f)
+
+        val margenLateral = imgAncho * 0.015f
+        val ladoTablero = imgAncho - (margenLateral * 2f)
+
+        val yMinTablero = imgAlto * 0.22f
+        val yMaxTablero = (yMinTablero + ladoTablero).coerceAtMost(imgAlto * 0.85f)
+        val altoReal = (yMaxTablero - yMinTablero).coerceAtLeast(1f)
+
+        val ignorar = setOf(
+            "DL", "TL", "DP", "TP", "DW", "TW",
+            "2L", "3L", "2P", "3P", "2W", "3W",
+            "PT", "PTS", "X2", "X3"
+        )
+
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
-                val elementos = mutableListOf<Pair<android.graphics.Rect, String>>()
+                val nuevoTablero = MutableList(225) { "" }
+                var colocadas = 0
+
                 for (block in visionText.textBlocks) {
                     for (line in block.lines) {
                         for (element in line.elements) {
                             val box = element.boundingBox ?: continue
-                            val limpio = element.text.trim().uppercase()
-                                .filter { it.isLetter() || it == 'Ñ' }
-                            if (limpio.isNotEmpty() && limpio.length <= 2) {
-                                elementos.add(box to limpio)
+                            val cy = box.centerY().toFloat()
+                            val cx = box.centerX().toFloat()
+
+                            if (cy < yMinTablero || cy > yMaxTablero) continue
+                            if (cx < margenLateral || cx > imgAncho - margenLateral) continue
+
+                            val raw = element.text.trim().uppercase()
+                            if (raw in ignorar) continue
+
+                            val soloLetras = raw.filter { it.isLetter() || it == 'Ñ' }
+                            if (soloLetras.isEmpty() || soloLetras in ignorar) continue
+
+                            val fila = (((cy - yMinTablero) / altoReal) * 15f)
+                                .toInt()
+                                .coerceIn(0, 14)
+
+                            if (soloLetras.length == 1 || soloLetras in setOf("CH", "LL", "RR")) {
+                                val col = (((cx - margenLateral) / ladoTablero) * 15f)
+                                    .toInt()
+                                    .coerceIn(0, 14)
+                                val idx = fila * 15 + col
+                                if (nuevoTablero[idx].isEmpty()) {
+                                    nuevoTablero[idx] = soloLetras
+                                    colocadas++
+                                }
+                            } else {
+                                val anchoPaso = box.width().toFloat() / soloLetras.length
+                                soloLetras.forEachIndexed { i, ch ->
+                                    val cxLetra = box.left + (i + 0.5f) * anchoPaso
+                                    val col = (((cxLetra - margenLateral) / ladoTablero) * 15f)
+                                        .toInt()
+                                        .coerceIn(0, 14)
+                                    val idx = fila * 15 + col
+                                    if (nuevoTablero[idx].isEmpty()) {
+                                        nuevoTablero[idx] = ch.toString()
+                                        colocadas++
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                if (elementos.isEmpty()) {
-                    onResult(emptyList(), "No se detectaron letras en la imagen.")
-                    return@addOnSuccessListener
+                if (colocadas == 0) {
+                    onResult(emptyList(), "No se detectaron fichas en el tablero de Scrabble GO.")
+                } else {
+                    onResult(nuevoTablero, "Se importaron $colocadas fichas de Scrabble GO. Si se corrieron 1 fila, ajustamos yMinTablero.")
                 }
-
-                val minX = elementos.minOf { it.first.centerX() }
-                val maxX = elementos.maxOf { it.first.centerX() }
-                val minY = elementos.minOf { it.first.centerY() }
-                val maxY = elementos.maxOf { it.first.centerY() }
-
-                val ancho = (maxX - minX).coerceAtLeast(1)
-                val alto = (maxY - minY).coerceAtLeast(1)
-                val nuevoTablero = MutableList(225) { "" }
-                var colocadas = 0
-
-                for ((box, letra) in elementos) {
-                    val col = (((box.centerX() - minX).toFloat() / ancho) * 14f).toInt().coerceIn(0, 14)
-                    val fila = (((box.centerY() - minY).toFloat() / alto) * 14f).toInt().coerceIn(0, 14)
-                    val idx = fila * 15 + col
-                    if (nuevoTablero[idx].isEmpty()) {
-                        nuevoTablero[idx] = letra
-                        colocadas++
-                    }
-                }
-
-                onResult(nuevoTablero, "Se importaron $colocadas letras. Revisá y ajustá si alguna quedó corrida.")
             }
             .addOnFailureListener {
-                onResult(emptyList(), "Error al leer la imagen: ${it.message}")
+                onResult(emptyList(), "Error al leer la captura: ${it.message}")
             }
     } catch (e: Exception) {
         onResult(emptyList(), "No se pudo abrir la captura.")
@@ -968,9 +1006,19 @@ fun TableroScrabble15x15(tablero: List<String>, celdaSeleccionada: Int?, onCelda
                         contentAlignment = Alignment.Center
                     ) {
                         if (letra.isNotEmpty()) {
-                            Text(letra, fontSize = if (letra.length > 1) 8.sp else 11.sp, fontWeight = FontWeight.Bold, color = if (letra == "?") Color(0xFF154360) else Color.Black)
+                            Text(
+                                text = letra,
+                                fontSize = if (letra.length > 1) 8.sp else 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (letra == "?") Color(0xFF154360) else Color.Black
+                            )
                         } else if (tipo.isNotEmpty()) {
-                            Text(tipo, fontSize = 7.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(
+                                text = tipo,
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
                         }
                     }
                 }
