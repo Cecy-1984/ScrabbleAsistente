@@ -500,17 +500,20 @@ fun escanearCapturaTablero(
         val imgAncho = image.width.toFloat().coerceAtLeast(1f)
         val imgAlto = image.height.toFloat().coerceAtLeast(1f)
 
-        val margenLateral = imgAncho * 0.015f
+        // Medidas exactas calibradas para Scrabble GO en español (con banner y encabezado)
+        val margenLateral = imgAncho * 0.01f
         val ladoTablero = imgAncho - (margenLateral * 2f)
 
-        val yMinTablero = imgAlto * 0.22f
-        val yMaxTablero = (yMinTablero + ladoTablero).coerceAtMost(imgAlto * 0.85f)
+        val yMinTablero = imgAlto * 0.41f
+        val yMaxTablero = (yMinTablero + ladoTablero).coerceAtMost(imgAlto * 0.845f)
         val altoReal = (yMaxTablero - yMinTablero).coerceAtLeast(1f)
 
+        // Incluye tanto los multiplicadores en español (PT, PD, LT, LD) como en inglés
         val ignorar = setOf(
-            "DL", "TL", "DP", "TP", "DW", "TW",
-            "2L", "3L", "2P", "3P", "2W", "3W",
-            "PT", "PTS", "X2", "X3"
+            "PT", "PD", "LT", "LD",
+            "TP", "DP", "TL", "DL",
+            "DW", "TW", "2L", "3L", "2P", "3P", "2W", "3W",
+            "PTS", "X2", "X3"
         )
 
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -526,12 +529,14 @@ fun escanearCapturaTablero(
                             val cy = box.centerY().toFloat()
                             val cx = box.centerX().toFloat()
 
+                            // Descartar todo lo que esté fuera del cuadrado 15x15
                             if (cy < yMinTablero || cy > yMaxTablero) continue
                             if (cx < margenLateral || cx > imgAncho - margenLateral) continue
 
                             val raw = element.text.trim().uppercase()
                             if (raw in ignorar) continue
 
+                            // Quitar números de puntaje pegados (ej: "A1" -> "A", "Z10" -> "Z")
                             val soloLetras = raw.filter { it.isLetter() || it == 'Ñ' }
                             if (soloLetras.isEmpty() || soloLetras in ignorar) continue
 
@@ -549,6 +554,7 @@ fun escanearCapturaTablero(
                                     colocadas++
                                 }
                             } else {
+                                // Si leyó una palabra junta, repartir letra por letra
                                 val anchoPaso = box.width().toFloat() / soloLetras.length
                                 soloLetras.forEachIndexed { i, ch ->
                                     val cxLetra = box.left + (i + 0.5f) * anchoPaso
@@ -567,9 +573,9 @@ fun escanearCapturaTablero(
                 }
 
                 if (colocadas == 0) {
-                    onResult(emptyList(), "No se detectaron fichas en el tablero de Scrabble GO.")
+                    onResult(emptyList(), "No se detectaron fichas en el tablero.")
                 } else {
-                    onResult(nuevoTablero, "Se importaron $colocadas fichas de Scrabble GO. Si se corrieron 1 fila, ajustamos yMinTablero.")
+                    onResult(nuevoTablero, "Se importaron $colocadas fichas del tablero.")
                 }
             }
             .addOnFailureListener {
