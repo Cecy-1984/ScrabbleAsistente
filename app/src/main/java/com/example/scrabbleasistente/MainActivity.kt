@@ -185,13 +185,21 @@ fun valorFichaIndice(idx: Int): Int = when (idx) {
     else -> 0
 }
 
-fun palabraATokensInt(palabra: String, out: IntArray): Int {
+/**
+ * Tokeniza la palabra respetando si queremos tratar ch/ll/rr como ficha doble
+ * (usarDobles = true) o como dos letras separadas (usarDobles = false).
+ */
+fun palabraATokensInt(
+    palabra: String,
+    out: IntArray,
+    usarDobles: Boolean = true
+): Int {
     var len = 0
     var i = 0
     val n = palabra.length
     while (i < n && len < out.size) {
         val c = palabra[i]
-        if (i + 1 < n) {
+        if (usarDobles && i + 1 < n) {
             val c2 = palabra[i + 1]
             if (c == 'c' && c2 == 'h') { out[len++] = 27; i += 2; continue }
             if (c == 'l' && c2 == 'l') { out[len++] = 28; i += 2; continue }
@@ -475,10 +483,6 @@ fun detectarPalabraEnCelda(tablero: List<String>, idx: Int): PalabraEnTablero {
     }
 }
 
-/**
- * Escanea una captura de pantalla del tablero usando Google ML Kit
- * y mapea cada letra encontrada a la celda correspondiente de la grilla 15x15.
- */
 fun escanearCapturaTablero(
     context: Context,
     uri: Uri,
@@ -508,7 +512,6 @@ fun escanearCapturaTablero(
                     return@addOnSuccessListener
                 }
 
-                // Estimamos los límites del tablero según el área donde aparecen las letras
                 val minX = elementos.minOf { it.first.centerX() }
                 val maxX = elementos.maxOf { it.first.centerX() }
                 val minY = elementos.minOf { it.first.centerY() }
@@ -558,10 +561,7 @@ fun PantallaTablero(
     var resultados by remember { mutableStateOf<List<ResultadoPalabra>>(emptyList()) }
     var buscando by remember { mutableStateOf(false) }
 
-    // Historial para Deshacer (Undo)
     var historialTableros by remember { mutableStateOf<List<List<String>>>(emptyList()) }
-
-    // Diálogos de herramientas extra
     var mostrarSaco by remember { mutableStateOf(false) }
     var mostrarValidador by remember { mutableStateOf(false) }
     var mostrarMarcador by remember { mutableStateOf(false) }
@@ -617,7 +617,6 @@ fun PantallaTablero(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 8.dp)) {
-            // Barra de herramientas rápida
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -760,7 +759,6 @@ fun PantallaTablero(
         }
     }
 
-    // 1. Diálogo editar/borrar palabra tipo mensaje
     if (celdaSeleccionada != null && palabraEditando != null) {
         val info = palabraEditando!!
         AlertDialog(
@@ -830,7 +828,6 @@ fun PantallaTablero(
         )
     }
 
-    // 2. Diálogo Saco de fichas restantes
     if (mostrarSaco) {
         val usadas = mutableMapOf<String, Int>()
         partida.tablero.forEach { t ->
@@ -880,7 +877,6 @@ fun PantallaTablero(
         )
     }
 
-    // 3. Diálogo Validador rápido de palabras
     if (mostrarValidador) {
         var consulta by remember { mutableStateOf("") }
         val limpia = consulta.trim().lowercase().replace("-", "ñ")
@@ -909,7 +905,6 @@ fun PantallaTablero(
         )
     }
 
-    // 4. Diálogo Marcador de puntajes
     if (mostrarMarcador) {
         var ptsMiosStr by remember { mutableStateOf(partida.misPuntos.toString()) }
         var ptsOpStr by remember { mutableStateOf(partida.puntosOponente.toString()) }
@@ -978,287 +973,3 @@ fun TableroScrabble15x15(tablero: List<String>, celdaSeleccionada: Int?, onCelda
                             Text(tipo, fontSize = 7.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-fun obtenerTipoCasilla(fila: Int, col: Int): String {
-    if (fila == 7 && col == 7) return "★"
-    val r = minOf(fila, 14 - fila)
-    val c = minOf(col, 14 - col)
-    val a = minOf(r, c)
-    val b = maxOf(r, c)
-    return when {
-        (a == 0 && b == 0) || (a == 0 && b == 7) -> "TP"
-        (a == b && a in 1..4) -> "DP"
-        (a == 1 && b == 5) || (a == 5 && b == 5) -> "TL"
-        (a == 0 && b == 3) || (a == 2 && b == 6) || (a == 3 && b == 7) || (a == 6 && b == 6) -> "DL"
-        else -> ""
-    }
-}
-
-fun colorDeCasilla(tipo: String): Color = when (tipo) {
-    "TP" -> Color(0xFFD32F2F)
-    "DP" -> Color(0xFFEC7063)
-    "TL" -> Color(0xFF1976D2)
-    "DL" -> Color(0xFF64B5F6)
-    "★" -> Color(0xFFF39C12)
-    else -> Color(0xFFE8F0E8)
-}
-
-fun tokenizarInputConParentesis(input: String): List<String> {
-    val limpio = input.lowercase().replace(" ", "")
-    val fichas = mutableListOf<String>()
-    var i = 0
-    while (i < limpio.length) {
-        if (limpio[i] == '(') {
-            val cierre = limpio.indexOf(')', i + 1)
-            if (cierre != -1) {
-                val contenido = limpio.substring(i + 1, cierre)
-                if (contenido == "ch" || contenido == "ll" || contenido == "rr") fichas.add(contenido)
-                else contenido.forEach { fichas.add(it.toString()) }
-                i = cierre + 1
-                continue
-            }
-        }
-        val c = limpio[i]
-        if (c == '*' || c == '?') fichas.add("?")
-        else if (c.isLetter()) fichas.add(c.toString())
-        i++
-    }
-    return fichas
-}
-
-fun validarYCalcularJugada(
-    tablero: List<String>,
-    setPalabras: HashSet<String>,
-    tokensInt: IntArray,
-    len: Int,
-    filaInicio: Int,
-    colInicio: Int,
-    horizontal: Boolean
-): Pair<Int, Boolean>? {
-    if (horizontal) {
-        if (filaInicio !in 0..14 || colInicio < 0 || colInicio + len > 15) return null
-        if (colInicio > 0 && tablero[filaInicio * 15 + (colInicio - 1)].isNotEmpty()) return null
-        if (colInicio + len < 15 && tablero[filaInicio * 15 + (colInicio + len)].isNotEmpty()) return null
-    } else {
-        if (colInicio !in 0..14 || filaInicio < 0 || filaInicio + len > 15) return null
-        if (filaInicio > 0 && tablero[(filaInicio - 1) * 15 + colInicio].isNotEmpty()) return null
-        if (filaInicio + len < 15 && tablero[(filaInicio + len) * 15 + colInicio].isNotEmpty()) return null
-    }
-
-    var pusoNueva = false
-    var sumaPrincipal = 0
-    var multPrincipal = 1
-    var fichasNuevas = 0
-    var puntosCruces = 0
-    val sbCruce = StringBuilder()
-
-    for (i in 0 until len) {
-        val r = if (horizontal) filaInicio else filaInicio + i
-        val c = if (horizontal) colInicio + i else colInicio
-        val actual = tablero[r * 15 + c]
-        val fichaIdx = tokensInt[i]
-        val ptsLetra = valorFichaIndice(fichaIdx)
-
-        if (actual.isEmpty()) {
-            pusoNueva = true
-            fichasNuevas++
-            var multLetra = 1
-            var multPalabraCruce = 1
-            when (obtenerTipoCasilla(r, c)) {
-                "DL" -> multLetra = 2
-                "TL" -> multLetra = 3
-                "DP", "★" -> { multPrincipal *= 2; multPalabraCruce = 2 }
-                "TP" -> { multPrincipal *= 3; multPalabraCruce = 3 }
-            }
-            sumaPrincipal += ptsLetra * multLetra
-
-            val tieneAntes = if (horizontal) (r > 0 && tablero[(r - 1) * 15 + c].isNotEmpty())
-            else (c > 0 && tablero[r * 15 + (c - 1)].isNotEmpty())
-            val tieneDespues = if (horizontal) (r < 14 && tablero[(r + 1) * 15 + c].isNotEmpty())
-            else (c < 14 && tablero[r * 15 + (c + 1)].isNotEmpty())
-
-            if (tieneAntes || tieneDespues) {
-                sbCruce.clear()
-                var sumaCruce = ptsLetra * multLetra
-                if (horizontal) {
-                    var rMin = r
-                    while (rMin > 0 && tablero[(rMin - 1) * 15 + c].isNotEmpty()) rMin--
-                    var rMax = r
-                    while (rMax < 14 && tablero[(rMax + 1) * 15 + c].isNotEmpty()) rMax++
-                    for (rr in rMin..rMax) {
-                        if (rr == r) sbCruce.append(indiceAFicha(fichaIdx))
-                        else {
-                            val t = tablero[rr * 15 + c].lowercase()
-                            sbCruce.append(t)
-                            sumaCruce += valorFichaIndice(fichaAIndice(t))
-                        }
-                    }
-                } else {
-                    var cMin = c
-                    while (cMin > 0 && tablero[r * 15 + (cMin - 1)].isNotEmpty()) cMin--
-                    var cMax = c
-                    while (cMax < 14 && tablero[r * 15 + (cMax + 1)].isNotEmpty()) cMax++
-                    for (cc in cMin..cMax) {
-                        if (cc == c) sbCruce.append(indiceAFicha(fichaIdx))
-                        else {
-                            val t = tablero[r * 15 + cc].lowercase()
-                            sbCruce.append(t)
-                            sumaCruce += valorFichaIndice(fichaAIndice(t))
-                        }
-                    }
-                }
-                if (!setPalabras.contains(sbCruce.toString())) return null
-                puntosCruces += sumaCruce * multPalabraCruce
-            }
-        } else {
-            val actualIdx = fichaAIndice(actual.lowercase())
-            if (actualIdx != fichaIdx) return null
-            sumaPrincipal += ptsLetra
-        }
-    }
-
-    if (!pusoNueva) return null
-    val esBingo = fichasNuevas >= 7
-    val total = (sumaPrincipal * multPrincipal) + puntosCruces + (if (esBingo) 50 else 0)
-    return total to esBingo
-}
-
-fun puedeFormarseRapido(
-    tokensInt: IntArray,
-    len: Int,
-    atril: IntArray,
-    comodinesIniciales: Int,
-    usados: IntArray,
-    anclaPos: Int
-): Boolean {
-    for (i in 0 until NUM_FICHAS) usados[i] = 0
-    var comodines = comodinesIniciales
-    for (i in 0 until len) {
-        if (i == anclaPos) continue
-        val t = tokensInt[i]
-        if (usados[t] < atril[t]) usados[t]++
-        else if (comodines > 0) comodines--
-        else return false
-    }
-    return true
-}
-
-fun buscarMejoresJugadasRapido(
-    diccPorLargo: Array<ArrayList<String>>,
-    setPalabras: HashSet<String>,
-    tablero: List<String>,
-    fichasRaw: String
-): List<ResultadoPalabra> {
-    val fichasUsuario = tokenizarInputConParentesis(fichasRaw)
-    val atril = IntArray(NUM_FICHAS)
-    var comodines = 0
-    for (f in fichasUsuario) {
-        if (f == "?") comodines++
-        else {
-            val idx = fichaAIndice(f)
-            if (idx != -1) atril[idx]++
-        }
-    }
-
-    val tableroVacio = tablero.all { it.isEmpty() }
-    val mejores = ArrayList<ResultadoPalabra>(300)
-    val vistas = HashSet<String>(1024)
-    val tokensBuf = IntArray(15)
-    val usadosBuf = IntArray(NUM_FICHAS)
-
-    if (tableroVacio) {
-        val maxLargo = fichasUsuario.size.coerceAtMost(15)
-        for (largo in maxLargo downTo 2) {
-            val lista = diccPorLargo[largo]
-            for (i in 0 until lista.size) {
-                val palabra = lista[i]
-                val len = palabraATokensInt(palabra, tokensBuf)
-                if (len < 2) continue
-                if (!puedeFormarseRapido(tokensBuf, len, atril, comodines, usadosBuf, -1)) continue
-
-                val minCol = (7 - len + 1).coerceAtLeast(0)
-                val maxCol = 7.coerceAtMost(15 - len)
-                var mejorPts = -1
-                var mejorCol = minCol
-                var mejorBingo = false
-                for (col in minCol..maxCol) {
-                    val res = validarYCalcularJugada(tablero, setPalabras, tokensBuf, len, 7, col, true)
-                    if (res != null && res.first > mejorPts) {
-                        mejorPts = res.first
-                        mejorCol = col
-                        mejorBingo = res.second
-                    }
-                }
-                if (mejorPts > 0) {
-                    val tokensStr = List(len) { indiceAFicha(tokensBuf[it]) }
-                    mejores.add(ResultadoPalabra(palabra, tokensStr, mejorPts, 7, mejorCol, true, mejorBingo))
-                }
-            }
-        }
-    } else {
-        val anclas = Array(NUM_FICHAS) { ArrayList<Int>() }
-        for (r in 0..14) {
-            for (c in 0..14) {
-                val t = tablero[r * 15 + c].lowercase()
-                if (t.isNotEmpty() && t != "?") {
-                    val idx = fichaAIndice(t)
-                    if (idx != -1) anclas[idx].add(r * 15 + c)
-                }
-            }
-        }
-
-        val maxLargo = (fichasUsuario.size + 1).coerceAtMost(15)
-        for (largo in maxLargo downTo 2) {
-            val lista = diccPorLargo[largo]
-            for (w in 0 until lista.size) {
-                val palabra = lista[w]
-                val len = palabraATokensInt(palabra, tokensBuf)
-                if (len < 2) continue
-
-                for (pos in 0 until len) {
-                    val letraAncla = tokensBuf[pos]
-                    val posAnclas = anclas[letraAncla]
-                    if (posAnclas.isEmpty()) continue
-                    if (!puedeFormarseRapido(tokensBuf, len, atril, comodines, usadosBuf, pos)) continue
-
-                    for (k in 0 until posAnclas.size) {
-                        val rc = posAnclas[k]
-                        val ar = rc / 15
-                        val ac = rc % 15
-
-                        val colH = ac - pos
-                        val resH = validarYCalcularJugada(tablero, setPalabras, tokensBuf, len, ar, colH, true)
-                        if (resH != null) {
-                            val clave = "$palabra-$ar-$colH-H"
-                            if (vistas.add(clave)) {
-                                val tokensStr = List(len) { indiceAFicha(tokensBuf[it]) }
-                                mejores.add(ResultadoPalabra(palabra, tokensStr, resH.first, ar, colH, true, resH.second))
-                            }
-                        }
-
-                        val filaV = ar - pos
-                        val resV = validarYCalcularJugada(tablero, setPalabras, tokensBuf, len, filaV, ac, false)
-                        if (resV != null) {
-                            val clave = "$palabra-$filaV-$ac-V"
-                            if (vistas.add(clave)) {
-                                val tokensStr = List(len) { indiceAFicha(tokensBuf[it]) }
-                                mejores.add(ResultadoPalabra(palabra, tokensStr, resV.first, filaV, ac, false, resV.second))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    return mejores.sortedWith(
-        compareByDescending<ResultadoPalabra> { it.puntos }
-            .thenByDescending { it.palabra.length }
-            .thenBy { it.palabra }
-    ).take(150)
-}
